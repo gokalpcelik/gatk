@@ -40,29 +40,51 @@ export GCNV_DEVICE=cuda
 The GATK command lines do not change. The Python subprocess inherits the variables.
 
 ```bash
-# 1. Collect read counts (CPU)
-gatk CollectReadCounts -I sample.bam -L intervals.interval_list \
+# 0. Prepare intervals (CPU)
+gatk PreprocessIntervals -R ref.fasta -L targets.interval_list \
+    --bin-length 0 --padding 250 --interval-merging-rule OVERLAPPING_ONLY \
+    -O preprocessed.interval_list            # WGS: drop -L, use --bin-length 1000 --padding 0
+
+# 1. Collect read counts for every sample (CPU)
+gatk CollectReadCounts -I sample.bam -L preprocessed.interval_list \
     --interval-merging-rule OVERLAPPING_ONLY -O sample.counts.hdf5
 
-# 2. Cohort mode: build the model (GPU)
-gatk GermlineCNVCaller --run-mode COHORT -L intervals.interval_list \
+# 2. Annotate intervals with GC content etc. (CPU, optional but recommended)
+gatk AnnotateIntervals -R ref.fasta -L preprocessed.interval_list \
+    --interval-merging-rule OVERLAPPING_ONLY -O annotated.tsv
+
+# 3. Filter intervals (CPU)
+gatk FilterIntervals -L preprocessed.interval_list --annotated-intervals annotated.tsv \
+    -I s1.counts.hdf5 -I s2.counts.hdf5 ... \
+    --interval-merging-rule OVERLAPPING_ONLY -O filtered.interval_list
+
+# 4. Determine contig ploidy, cohort mode (PyTensor, see note below)
+gatk DetermineGermlineContigPloidy --model-mode COHORT -L filtered.interval_list \
     --interval-merging-rule OVERLAPPING_ONLY \
     -I s1.counts.hdf5 -I s2.counts.hdf5 ... \
-    --contig-ploidy-calls ploidy-calls --annotated-intervals annotated.tsv \
+    --contig-ploidy-priors ploidy_priors.tsv --output out --output-prefix ploidy
+
+# 5. GermlineCNVCaller, cohort mode: build the model (GPU)
+gatk GermlineCNVCaller --run-mode COHORT -L filtered.interval_list \
+    --interval-merging-rule OVERLAPPING_ONLY \
+    -I s1.counts.hdf5 -I s2.counts.hdf5 ... \
+    --contig-ploidy-calls out/ploidy-calls --annotated-intervals annotated.tsv \
     --output out --output-prefix cohort
 
-# 3. Case mode: call samples against that model (GPU)
+# 6. Case mode: call new samples against that model
+#    (first run DetermineGermlineContigPloidy --model-mode CASE --model out/ploidy-model)
 gatk GermlineCNVCaller --run-mode CASE -I case.counts.hdf5 \
-    --contig-ploidy-calls ploidy-calls --model out/cohort-model \
+    --contig-ploidy-calls case-ploidy-calls --model out/cohort-model \
     --output out --output-prefix case
 
-# 4. Post-process (CPU)
+# 7. Post-process (CPU)
 gatk PostprocessGermlineCNVCalls --model-shard-path out/cohort-model ... \
-    --calls-shard-path out/case-calls ... --contig-ploidy-calls ploidy-calls \
+    --calls-shard-path out/case-calls ... --contig-ploidy-calls case-ploidy-calls \
     --sample-index 0 --output-genotyped-intervals g.vcf.gz --output-genotyped-segments s.vcf.gz
 ```
 
-`DetermineGermlineContigPloidy` still runs on the PyTensor path. Only `GermlineCNVCaller` uses the new backend.
+`DetermineGermlineContigPloidy` has its own model, which this branch does not port to PyTorch, so it stays on PyTensor.
+Only `GermlineCNVCaller` uses the new backend. Steps 0 to 4 and 7 are CPU-only.
 For a large cohort, shard the intervals with `IntervalListTools --scatter-count N` and run one
 `GermlineCNVCaller` per shard. If you share one GPU, run only a few shards at a time.
 
