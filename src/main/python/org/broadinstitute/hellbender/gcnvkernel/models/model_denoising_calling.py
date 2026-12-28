@@ -3,6 +3,7 @@ import collections
 import inspect
 import json
 import logging
+import os
 from abc import abstractmethod
 from typing import List, Tuple, Set, Dict, Optional
 
@@ -872,11 +873,11 @@ class DenoisingModel(GeneralizedContinuousModel):
         Potential(name='n_st_obs',
                   var=_copy_number_emission_logp(shared_workspace.n_st))
 
-    def torch_log_joint(self, ordering, device, block_size: int = 0):
-        """The log joint of this model on PyTorch (see `torch_denoising`), for the PyTorch ADVI step."""
+    def torch_log_joint(self, ordering, device, block_size: int = 0, emission_only: bool = False):
+        """The log joint of this model on PyTorch (see `torch_denoising`)."""
         from .torch_denoising import TorchDenoisingLogJoint  # imported only when asked for
         return TorchDenoisingLogJoint(self.denoising_model_config, self.shared_workspace, _ard_upper_bound,
-                                      ordering, device, block_size)
+                                      ordering, device, block_size, emission_only)
 
 
 class CopyNumberEmissionBasicSampler:
@@ -903,6 +904,12 @@ class CopyNumberEmissionBasicSampler:
         Returns:
             None
         """
+        if os.environ.get('GCNV_BACKEND', 'pytensor') != 'pytensor':
+            from ..inference import torch_advi  # imported only when asked for
+            if torch_advi.is_requested():
+                self._simultaneous_log_copy_number_emission_sampler = torch_advi.TorchLogEmissionSampler(
+                    self.denoising_model, approx, self.inference_params.log_emission_samples_per_round)
+                return
         self._simultaneous_log_copy_number_emission_sampler = \
             self._get_compiled_simultaneous_log_copy_number_emission_sampler(approx)
 

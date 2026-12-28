@@ -1,4 +1,5 @@
-"""The deterministic annealing ADVI step on PyTorch, in place of the compiled PyTensor step function.
+"""The deterministic annealing ADVI step and the log emission sampler on PyTorch, in place of the compiled PyTensor
+functions.
 
 The variational parameters, the Adamax moments and the temperature stay in the PyTensor shared variables of PyMC and
 of `FancyAdamax`, so that everything else (samplers, readers, writers, hand-over between tasks) works unchanged. This
@@ -37,6 +38,47 @@ def get_device() -> torch.device:
     return torch.device(name)
 
 
+class GatkNoise:
+    """The standard normal draws of a PyTensor function compiled with a random seed, on a NumPy generator.
+
+    PyMC takes the seed of each compiled function from the approximation's generator. Taking the same draw here keeps
+    the draws of later functions unchanged, and seeding NumPy as PyTensor does gives the same numbers.
+    """
+
+    def __init__(self, approx, device: torch.device):
+        seed = approx.rng.randint(2**30, dtype=np.int64)
+        self.generator = np.random.Generator(np.random.PCG64(np.random.SeedSequence(int(seed)).spawn(1)[0]))
+        self.dim = approx.groups[0].params_dict['mu'].get_value(borrow=True).size
+        self.device = device
+
+    def __call__(self) -> torch.Tensor:
+        """One value for every variational parameter, in the order of the flat parameter vector."""
+        return torch.from_numpy(self.generator.standard_normal(self.dim)).to(self.device)
+
+
+class TorchLogEmissionSampler:
+    """In place of the compiled log copy number emission sampler: one call draws `num_samples` posterior samples and
+    returns the mean log emission."""
+
+    def __init__(self, model, approx, num_samples: int):
+        self.device = get_device()
+        self.num_samples = num_samples
+        self.mu_shared = approx.groups[0].params_dict['mu']
+        self.rho_shared = approx.groups[0].params_dict['rho']
+        self.noise = GatkNoise(approx, self.device)
+        self.log_joint = model.torch_log_joint(
+            approx.ordering, self.device, int(os.environ.get('GCNV_BLOCK', '0')), emission_only=True)
+        _logger.info("Log emission sampling on PyTorch {0}, device {1}".format(torch.__version__, self.device))
+
+    def __call__(self) -> np.ndarray:
+        mu = torch.tensor(self.mu_shared.get_value(borrow=True), dtype=torch.float64, device=self.device)
+        rho = torch.tensor(self.rho_shared.get_value(borrow=True), dtype=torch.float64, device=self.device)
+        sigma = torch.nn.functional.softplus(rho)
+        with torch.no_grad():
+            result = self.log_joint.log_emission(mu + sigma * self.noise() for _ in range(self.num_samples))
+        return result.cpu().numpy().astype(types.floatX, copy=False)
+
+
 class TorchADVIStep:
     """One Adamax step on the annealed ELBO per call, like `objective.step_function(score=True, ...)`."""
 
@@ -57,7 +99,6 @@ class TorchADVIStep:
         self.mu_shared = approx.groups[0].params_dict['mu']
         self.rho_shared = approx.groups[0].params_dict['rho']
         dim = self.mu_shared.get_value(borrow=True).size
-        self.dim = dim
 
         # the flat indices to update; None updates everything
         self.indices = None
@@ -78,10 +119,7 @@ class TorchADVIStep:
         if not fancy_opt.disable_bias_correction:
             fancy_opt.res_tensor = pytensor.shared(np.asarray(fancy_opt.beta1, dtype=types.floatX))
 
-        # PyMC draws the seed of the step function from the approximation's generator. Taking the same draw keeps the
-        # later draws (samplers) unchanged, and seeding NumPy as PyTensor does gives the same noise.
-        seed = approx.rng.randint(2**30, dtype=np.int64)
-        self.noise = np.random.Generator(np.random.PCG64(np.random.SeedSequence(int(seed)).spawn(1)[0]))
+        self.noise = GatkNoise(approx, self.device)
 
         block_size = int(os.environ.get('GCNV_BLOCK', '0'))
         self.log_joint = model.torch_log_joint(approx.ordering, self.device, block_size)
@@ -114,7 +152,7 @@ class TorchADVIStep:
 
     def __call__(self) -> float:
         """Takes one step and returns the noisy loss T * log q - log p."""
-        eps = torch.from_numpy(self.noise.standard_normal(self.dim)).to(self.device)
+        eps = self.noise()
         sigma = torch.nn.functional.softplus(self.rho)
         logq = torch.sum(-0.5 * eps ** 2 - _HALF_LN_2PI - torch.log(sigma))
         logp, grad = self.log_joint.value_and_grad(self.mu + sigma * eps)
