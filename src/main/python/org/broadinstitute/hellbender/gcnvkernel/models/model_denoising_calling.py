@@ -996,6 +996,15 @@ class HHMMClassAndCopyNumberBasicCaller:
                 shared_workspace.baseline_copy_number_sj[si, :])[:, :, :]
         self.pi_sjkc: types.TensorSharedVariable = pytensor.shared(pi_sjkc, name='pi_sjkc', borrow=config.borrow_numpy)
 
+        # the same updates on PyTorch, if asked for; nothing below is needed then
+        self._torch_caller = None
+        if os.environ.get('GCNV_BACKEND', 'pytensor') != 'pytensor':
+            from ..inference import torch_advi  # imported only when asked for
+            if torch_advi.is_requested():
+                from ..inference.torch_hmm import TorchHHMMCaller
+                self._torch_caller = TorchHHMMCaller(self)
+                return
+
         # compiled function for forward-backward updates of copy number posterior
         self._hmm_q_copy_number = PytensorForwardBackward(
             log_posterior_probs_output_tc=None,
@@ -1072,6 +1081,10 @@ class HHMMClassAndCopyNumberBasicCaller:
             interval class update summary,
             interval class Markov chain log likelihood
         """
+        if self._torch_caller is not None:
+            return self._torch_caller.call(copy_number_update_summary_statistic_reducer,
+                                           class_update_summary_statistic_reducer)
+
         # copy number posterior update
         copy_number_update_s, copy_number_log_likelihoods_s = self._update_copy_number_log_posterior(
             copy_number_update_summary_statistic_reducer)
