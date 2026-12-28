@@ -712,6 +712,7 @@ class DenoisingModel(GeneralizedContinuousModel):
                  initial_model_parameters_supplier: InitialModelParametersSupplier):
         super().__init__()
         self.shared_workspace = shared_workspace
+        self.denoising_model_config = denoising_model_config
         register_as_global = self.register_as_global
         register_as_sample_specific = self.register_as_sample_specific
 
@@ -870,6 +871,12 @@ class DenoisingModel(GeneralizedContinuousModel):
         # changed in https://github.com/broadinstitute/gatk/pull/8561
         Potential(name='n_st_obs',
                   var=_copy_number_emission_logp(shared_workspace.n_st))
+
+    def torch_log_joint(self, ordering, device, block_size: int = 0):
+        """The log joint of this model on PyTorch (see `torch_denoising`), for the PyTorch ADVI step."""
+        from .torch_denoising import TorchDenoisingLogJoint  # imported only when asked for
+        return TorchDenoisingLogJoint(self.denoising_model_config, self.shared_workspace, _ard_upper_bound,
+                                      ordering, device, block_size)
 
 
 class CopyNumberEmissionBasicSampler:

@@ -2,6 +2,7 @@ import argparse
 import inspect
 import io
 import logging
+import os
 import time
 from abc import abstractmethod
 from typing import List, Callable, Optional, Set, Tuple, Any, Dict
@@ -292,12 +293,27 @@ class HybridInferenceTask(InferenceTask):
                     beta2=hybrid_inference_params.adamax_beta2,
                     sample_specific_only=False)
 
-            self.continuous_model_step_func = self.continuous_model_advi.objective.step_function(
-                score=True,
-                obj_optimizer=self.fancy_opt.get_optimizer(self.continuous_model, self.continuous_model_approx),
-                total_grad_norm_constraint=self.hybrid_inference_params.total_grad_norm_constraint,
-                obj_n_mc=self.hybrid_inference_params.obj_n_mc,
-                more_updates=temperature_update)
+            # the same step on PyTorch, for models that have their log joint there
+            self.torch_step = None
+            if os.environ.get('GCNV_BACKEND', 'pytensor') != 'pytensor' \
+                    and hasattr(self.continuous_model, 'torch_log_joint'):
+                from ..inference import torch_advi  # imported only when asked for
+                if torch_advi.is_requested():
+                    assert self.hybrid_inference_params.obj_n_mc == 1 \
+                        and self.hybrid_inference_params.total_grad_norm_constraint is None, \
+                        "The PyTorch backend supports only obj_n_mc = 1 and no gradient norm constraint"
+                    self.torch_step = torch_advi.TorchADVIStep(
+                        self.continuous_model, self.continuous_model_approx, self.fancy_opt, self.temperature,
+                        0.0 if temperature_update is None else temperature_drop_per_iter)
+                    self.continuous_model_step_func = self.torch_step
+
+            if self.torch_step is None:
+                self.continuous_model_step_func = self.continuous_model_advi.objective.step_function(
+                    score=True,
+                    obj_optimizer=self.fancy_opt.get_optimizer(self.continuous_model, self.continuous_model_approx),
+                    total_grad_norm_constraint=self.hybrid_inference_params.total_grad_norm_constraint,
+                    obj_n_mc=self.hybrid_inference_params.obj_n_mc,
+                    more_updates=temperature_update)
 
         if self.sampler is not None:
             self.sampler.update_approximation(self.continuous_model_approx)
@@ -393,6 +409,8 @@ class HybridInferenceTask(InferenceTask):
         max_advi_iters = self.hybrid_inference_params.max_advi_iter_subsequent_epochs if self.i_epoch > 1 \
             else self.hybrid_inference_params.max_advi_iter_first_epoch
         converged = False
+        if self.torch_step is not None:
+            self.torch_step.pull()
         with tqdm.trange(max_advi_iters,
                          desc="({0}) starting...".format(self.advi_task_name),
                          file=self.tqdm_out) as progress_bar:
@@ -429,6 +447,8 @@ class HybridInferenceTask(InferenceTask):
                         refresh=False)
                     if self.param_tracker is not None \
                             and self.i_advi % self.hybrid_inference_params.track_model_params_every == 0:
+                        if self.torch_step is not None:
+                            self.torch_step.push()
                         self.param_tracker(self.continuous_model_advi.approx, loss, self.i_advi)
 
             except StopIteration:
@@ -441,7 +461,12 @@ class HybridInferenceTask(InferenceTask):
                 progress_bar.refresh()
                 progress_bar.close()
                 self._log_interrupt(self.advi_task_name, self.i_epoch)
+                if self.torch_step is not None:
+                    self.torch_step.push()
                 raise KeyboardInterrupt
+
+        if self.torch_step is not None:
+            self.torch_step.push()
 
         return converged
 
