@@ -115,6 +115,10 @@ releases of the toolkit.
         * See the [Conda](https://conda.io/docs/user-guide/tasks/manage-environments.html) documentation for
           additional information about using and managing Conda environments.
 
+> **Note for this branch (PyTorch/CUDA gcnvkernel):** the conda environment is named `gatk-cuda`, not `gatk`
+> (activate it with `source activate gatk-cuda`), and it installs a CUDA 12.0 build of PyTorch. The Docker image
+> keeps the environment name `gatk`. Set `GCNV_BACKEND=pytorch` to use the PyTorch backend.
+
 ## <a name="quickstart">Quick Start Guide</a>
 
 * Build the GATK: `./gradlew bundle` (creates `gatk-VERSION.zip` in `build/`)

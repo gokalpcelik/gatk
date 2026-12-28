@@ -697,7 +697,7 @@ tasks.register('condaStandardEnvironmentDefinition', Copy) {
     into buildDir
     include gatkCondaTemplate
     rename { file -> gatkCondaYML }
-    expand(["condaEnvName"       : "gatk",
+    expand(["condaEnvName"       : "gatk-cuda",
             "condaEnvDescription": "Conda environment for GATK Python Tools"])
     doLast {
         logger.lifecycle("Created standard Conda environment yml file: $gatkCondaYML")

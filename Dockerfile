@@ -92,7 +92,8 @@ ENV PATH=$CONDA_PATH/envs/gatk/bin:$CONDA_PATH/bin:$PATH \
 
 # Start GATK Python environment
 
-RUN conda env create -vv -n gatk -f /gatk/gatkcondaenv.yml && \
+# CONDA_OVERRIDE_CUDA lets the CUDA packages be installed on a build machine with no GPU
+RUN CONDA_OVERRIDE_CUDA=12.0 conda env create -vv -n gatk -f /gatk/gatkcondaenv.yml && \
     echo "source activate gatk" >> /gatk/gatkenv.rc && \
     echo "source /gatk/gatk-completion.sh" >> /gatk/gatkenv.rc && \
     conda clean -afy && \
